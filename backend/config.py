@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import time
 from enum import Enum
 from functools import lru_cache
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
@@ -65,8 +66,9 @@ class StrategyParams(BaseModel):
 
 
 class Settings(BaseSettings):
+    # .env lives at the repo root (next to docker-compose.yml), not inside backend/.
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=Path(__file__).resolve().parents[1] / ".env",
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,

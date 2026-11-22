@@ -29,7 +29,7 @@ services:
       retries: 10
 
   app:
-    build: .
+    build: ./backend
     restart: unless-stopped
     depends_on:
       db:
@@ -43,7 +43,7 @@ services:
     ports:
       - "${APP_PORT:-8000}:8000"
     volumes:
-      - ./logs:/app/logs
+      - ./backend/logs:/app/logs
     # Create tables once the DB is healthy, then run the server. The scheduler starts with it.
     # --no-access-log stops the 30-second health check from flooding the logs. App logs still appear.
     command: sh -c "python main.py init-db && uvicorn server:app --host 0.0.0.0 --port 8000 --no-access-log"

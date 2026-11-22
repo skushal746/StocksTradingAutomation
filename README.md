@@ -15,6 +15,8 @@ live Kite WebSocket ticks  ->  ORB + VWAP breakout  ->  risk checks  ->  order r
 
 ## 1. Repository layout
 
+All backend code lives in `backend/`; the React frontend lives in `frontend/`. Paths below are relative to `backend/`.
+
 ```
 config.py                 Typed settings from .env (pydantic-settings), safety gates
 schemas.py                Pydantic contracts between layers (NewsItem, LLMAnalysis, Tick, TradeSignal, ...)
@@ -81,17 +83,17 @@ Notes:
 - The app reaches Postgres at host `db` automatically. Do not point `DATABASE_URL` at `localhost` for the containerised app.
 - Change the database password with `POSTGRES_PASSWORD` in `.env` before the first `up`. The volume keeps the password from its first initialisation.
 - If port 5432 is already used on your machine, set `POSTGRES_PORT=5433` in `.env`.
-- Logs are written to `./logs` on the host through a bind mount.
+- Logs are written to `./backend/logs` on the host through a bind mount.
 - `docker compose down` stops everything and keeps data. `docker compose down -v` also deletes the database.
 
 ### Option B: Local Python with Postgres in Docker
 
 ```bash
-cd StocksTradingAutomation            # project root
+cd StocksTradingAutomation/backend   # Python project root
 python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements-dev.txt   # runtime deps + pytest
-cp .env.example .env                  # then edit .env
+cp ../.env.example ../.env            # then edit .env (kept at the repo root)
 ```
 
 Start Postgres (example with Docker):
@@ -207,8 +209,8 @@ No orders reach the broker in paper mode. Ticks and quotes are real.
 ### Step 4: Review
 
 - Trade rows: `SELECT ticker, side, entry_price, exit_price, pnl, exit_reason FROM trade_logs WHERE trade_date = CURRENT_DATE;`
-- Audit trail: `logs/trade_audit.jsonl` (one JSON object per signal decision, order, and exit)
-- Application logs: `logs/app.jsonl` and stderr, both JSON
+- Audit trail: `backend/logs/trade_audit.jsonl` (one JSON object per signal decision, order, and exit)
+- Application logs: `backend/logs/app.jsonl` and stderr, both JSON
 
 ### Optional: backfill news
 
