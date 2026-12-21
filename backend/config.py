@@ -23,7 +23,12 @@ DEFAULT_NEWS_FEEDS = (
     "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms",
     "https://www.livemint.com/rss/markets",
 )
-DEFAULT_LLM_MODELS = {"openai": "gpt-4o-mini", "anthropic": "claude-haiku-5-5"}
+DEFAULT_LLM_MODELS = {
+    "openai": "gpt-4o-mini",
+    "anthropic": "claude-haiku-5-5",
+    "groq": "llama-3.3-70b-versatile",
+    "google": "gemini-2.5-flash",
+}
 
 
 class ConfigError(RuntimeError):
@@ -38,6 +43,8 @@ class TradingMode(str, Enum):
 class LLMProvider(str, Enum):
     OPENAI = "openai"
     ANTHROPIC = "anthropic"
+    GROQ = "groq"
+    GOOGLE = "google"
 
 
 class RiskLimits(BaseModel):
@@ -98,6 +105,11 @@ class Settings(BaseSettings):
     llm_model: str = ""
     openai_api_key: SecretStr = SecretStr("")
     anthropic_api_key: SecretStr = SecretStr("")
+    groq_api_key: SecretStr = SecretStr("")
+    google_api_key: SecretStr = SecretStr("")
+    # Optional second provider, used only when the primary call fails (rate limit, timeout, outage).
+    llm_fallback_provider: LLMProvider | None = None
+    llm_fallback_model: str = ""
     llm_concurrency: int = Field(default=5, ge=1, le=20)
     llm_timeout_seconds: float = Field(default=30.0, gt=0)
 
@@ -177,6 +189,8 @@ class Settings(BaseSettings):
             raise ValueError("TARGET_PCT must be greater than STOP_LOSS_PCT")
         if not self.llm_model:
             self.llm_model = DEFAULT_LLM_MODELS[self.llm_provider.value]
+        if self.llm_fallback_provider is not None and not self.llm_fallback_model:
+            self.llm_fallback_model = DEFAULT_LLM_MODELS[self.llm_fallback_provider.value]
         return self
 
     # ------------------------------------------------------------------ derived views
@@ -184,10 +198,18 @@ class Settings(BaseSettings):
     def feed_urls(self) -> list[str]:
         return [url.strip() for url in self.news_feed_urls.split(",") if url.strip()]
 
+    def api_key_for(self, provider: LLMProvider) -> str:
+        keys = {
+            LLMProvider.OPENAI: self.openai_api_key,
+            LLMProvider.ANTHROPIC: self.anthropic_api_key,
+            LLMProvider.GROQ: self.groq_api_key,
+            LLMProvider.GOOGLE: self.google_api_key,
+        }
+        return keys[provider].get_secret_value()
+
     @property
     def llm_api_key(self) -> str:
-        key = self.openai_api_key if self.llm_provider is LLMProvider.OPENAI else self.anthropic_api_key
-        return key.get_secret_value()
+        return self.api_key_for(self.llm_provider)
 
     @property
     def risk_limits(self) -> RiskLimits:

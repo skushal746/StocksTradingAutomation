@@ -17,7 +17,7 @@ import httpx
 from loguru import logger
 from pydantic import ValidationError
 
-from config import MARKET_TZ, Settings
+from config import MARKET_TZ, LLMProvider, Settings
 from core.resilience import retry_async
 from schemas import LLMAnalysis, NewsItem
 
@@ -56,10 +56,10 @@ class LLMClient(Protocol):
 
 
 class OpenAIClient:
-    def __init__(self, api_key: str, model: str, timeout: float) -> None:
+    def __init__(self, api_key: str, model: str, timeout: float, base_url: str | None = None) -> None:
         from openai import AsyncOpenAI
 
-        self._client = AsyncOpenAI(api_key=api_key, timeout=timeout, max_retries=0)
+        self._client = AsyncOpenAI(api_key=api_key, timeout=timeout, max_retries=0, base_url=base_url)
         self._model = model
 
     async def complete(self, system: str, user: str) -> str:
@@ -93,13 +93,58 @@ class AnthropicClient:
         return "".join(block.text for block in message.content if getattr(block, "type", "") == "text")
 
 
-def build_llm_client(settings: Settings) -> LLMClient:
-    key = settings.llm_api_key
+# Providers that expose an OpenAI-compatible chat API. The OpenAI client is reused with a different base URL.
+OPENAI_COMPATIBLE_BASE_URLS = {
+    "groq": "https://api.groq.com/openai/v1",
+    "google": "https://generativelanguage.googleapis.com/v1beta/openai/",
+}
+
+
+def _make_client(settings: Settings, provider: LLMProvider, model: str) -> LLMClient:
+    key = settings.api_key_for(provider)
     if not key:
-        raise RuntimeError(f"No API key configured for LLM provider '{settings.llm_provider.value}'")
-    if settings.llm_provider.value == "anthropic":
-        return AnthropicClient(key, settings.llm_model, settings.llm_timeout_seconds)
-    return OpenAIClient(key, settings.llm_model, settings.llm_timeout_seconds)
+        raise RuntimeError(f"No API key configured for LLM provider '{provider.value}'")
+    timeout = settings.llm_timeout_seconds
+    if provider is LLMProvider.ANTHROPIC:
+        return AnthropicClient(key, model, timeout)
+    if provider.value in OPENAI_COMPATIBLE_BASE_URLS:
+        return OpenAIClient(key, model, timeout, base_url=OPENAI_COMPATIBLE_BASE_URLS[provider.value])
+    return OpenAIClient(key, model, timeout)
+
+
+class FallbackClient:
+    """Try the primary provider; if the call fails, retry the same request on the fallback provider.
+
+    Covers call-level failures (rate limits, timeouts, outages, rejected keys). A reply that
+    arrives but is not valid JSON is handled by the analyser, not here.
+    """
+
+    def __init__(self, primary: LLMClient, fallback: LLMClient, primary_name: str, fallback_name: str) -> None:
+        self._primary = primary
+        self._fallback = fallback
+        self._primary_name = primary_name
+        self._fallback_name = fallback_name
+
+    async def complete(self, system: str, user: str) -> str:
+        try:
+            return await self._primary.complete(system, user)
+        except Exception as exc:
+            logger.warning(
+                "llm.fallback", primary=self._primary_name, fallback=self._fallback_name, error=repr(exc)[:200]
+            )
+        return await self._fallback.complete(system, user)
+
+
+def build_llm_client(settings: Settings) -> LLMClient:
+    primary = _make_client(settings, settings.llm_provider, settings.llm_model)
+    fallback_provider = settings.llm_fallback_provider
+    if fallback_provider is None or fallback_provider is settings.llm_provider:
+        return primary
+    if not settings.api_key_for(fallback_provider):
+        logger.warning("llm.fallback_disabled", provider=fallback_provider.value, reason="no API key set")
+        return primary
+    fallback = _make_client(settings, fallback_provider, settings.llm_fallback_model)
+    return FallbackClient(primary, fallback, settings.llm_provider.value, fallback_provider.value)
 
 
 def build_user_prompt(item: NewsItem) -> str:
