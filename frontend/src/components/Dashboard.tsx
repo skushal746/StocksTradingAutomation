@@ -104,11 +104,43 @@ function usePanelData<T>(load: () => Promise<T>, deps: unknown[], onError: Panel
 function NewsPanel({ token, onError }: PanelProps) {
   const [limit, setLimit] = useState(50);
   const [materialOnly, setMaterialOnly] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [busy, setBusy] = useState<"refresh" | "delete" | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const { rows, error } = usePanelData<NewsItem[]>(
     () => api.news(token, limit, materialOnly),
-    [token, limit, materialOnly],
+    [token, limit, materialOnly, reloadKey],
     onError,
   );
+
+  async function runAction(kind: "refresh" | "delete", action: () => Promise<string>) {
+    setBusy(kind);
+    setNotice(null);
+    setActionError(null);
+    try {
+      setNotice(await action());
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      setActionError(onError(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const handleFetch = () =>
+    runAction("refresh", async () => {
+      const r = await api.refreshNews(token);
+      return `Fetched ${r.fetched} items from the feeds. ${r.inserted} new headlines stored, ${r.discarded} discarded (too old, undated, duplicate or invalid). Details are in the backend log.`;
+    });
+
+  const handleDeleteAll = () => {
+    if (!window.confirm("Delete ALL stored news headlines? This cannot be undone.")) return;
+    void runAction("delete", async () => {
+      const r = await api.deleteAllNews(token);
+      return `Deleted ${r.deleted} headlines.`;
+    });
+  };
 
   const columns: Column<NewsItem>[] = [
     { key: "time", label: "Published", render: (r) => formatTimestamp(r.timestamp) },
@@ -149,7 +181,15 @@ function NewsPanel({ token, onError }: PanelProps) {
           <input type="checkbox" checked={materialOnly} onChange={(e) => setMaterialOnly(e.target.checked)} />
           Material catalysts only
         </label>
+        <button onClick={handleFetch} disabled={busy !== null}>
+          {busy === "refresh" ? "Fetching..." : "Fetch news feeds"}
+        </button>
+        <button className="danger" onClick={handleDeleteAll} disabled={busy !== null}>
+          {busy === "delete" ? "Deleting..." : "Delete all news"}
+        </button>
       </div>
+      {notice && <p className="muted">{notice}</p>}
+      {actionError && <p className="error">{actionError}</p>}
       {error && <p className="error">{error}</p>}
       {rows && (
         <DataTable

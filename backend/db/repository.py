@@ -30,13 +30,13 @@ async def create_user(session: AsyncSession, email: str, password_hash: str) -> 
 
 
 # ---------------------------------------------------------------- news_events
-async def insert_news_items(session: AsyncSession, items: Sequence[NewsItem]) -> int:
-    """Insert headlines, silently skipping those whose dedupe_key already exists.
+async def insert_news_items(session: AsyncSession, items: Sequence[NewsItem]) -> set[str]:
+    """Insert headlines, skipping those whose dedupe_key already exists.
 
-    Returns the number of rows actually inserted.
+    Returns the dedupe_keys that were actually inserted, so callers can log each stored headline.
     """
     if not items:
-        return 0
+        return set()
     rows = [
         {
             "dedupe_key": item.dedupe_key,
@@ -55,10 +55,16 @@ async def insert_news_items(session: AsyncSession, items: Sequence[NewsItem]) ->
         pg_insert(NewsEvent)
         .values(rows)
         .on_conflict_do_nothing(index_elements=["dedupe_key"])
-        .returning(NewsEvent.id)
+        .returning(NewsEvent.dedupe_key)
     )
     result = await session.execute(stmt)
-    return len(result.all())
+    return {row[0] for row in result.all()}
+
+
+async def delete_all_news(session: AsyncSession) -> int:
+    """Delete every headline. Nothing else references news_events, so this is safe. Returns rows deleted."""
+    result = await session.execute(delete(NewsEvent))
+    return result.rowcount or 0
 
 
 async def pending_analysis(session: AsyncSession, since: datetime, limit: int) -> list[NewsEvent]:

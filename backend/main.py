@@ -15,7 +15,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import signal
-from datetime import datetime, timedelta
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
 import typer
 from kiteconnect import KiteConnect
@@ -34,7 +35,7 @@ from execution.engine import TradingEngine
 from execution.order_router import KiteOrderRouter, OrderRouter, PaperOrderRouter
 from execution.orb_strategy import ORBStrategy
 from execution.risk_manager import RiskManager
-from ingestion.news_scraper import NewsScraper, dedupe_items
+from ingestion.news_scraper import NewsScraper, apply_age_filter, dedupe_items
 from ingestion.currentsapi_client import fetch_currentsapi
 from ingestion.newsdata_client import fetch_newsdata
 from ingestion.tick_listener import TickListener
@@ -75,7 +76,20 @@ def _event_to_item(event: NewsEvent) -> NewsItem:
     )
 
 
-async def _ingest_news(settings: Settings, sf: async_sessionmaker) -> tuple[int, int]:
+@dataclass(frozen=True)
+class IngestSummary:
+    fetched: int  # items returned by all sources, before any filter
+    kept: int  # items that passed the age filter and the in-batch dedupe
+    inserted: int  # rows actually stored (not already in the database)
+    discarded: int  # fetched - kept: too old, undated, future-dated, no title, or duplicate
+
+
+def _item_log_fields(item: NewsItem) -> dict[str, str | None]:
+    published = item.published_at.astimezone(MARKET_TZ).isoformat() if item.published_at else None
+    return {"source": item.source, "title": item.title, "url": item.url, "published_ist": published}
+
+
+async def _ingest_news(settings: Settings, sf: async_sessionmaker) -> IngestSummary:
     async with NewsScraper(settings.feed_urls, timeout=settings.news_request_timeout_seconds) as scraper:
         items = await scraper.fetch_all()
     if settings.newsdata_api_key.get_secret_value():
@@ -107,13 +121,49 @@ async def _ingest_news(settings: Settings, sf: async_sessionmaker) -> tuple[int,
             )
         except Exception as exc:  # the other sources must still run if CurrentsAPI is down or over quota
             logger.error("currentsapi.failed", error=repr(exc))
-    items = dedupe_items(items)
-    inserted = 0
+    fetched = len(items)
+
+    # 1. Age filter: discard anything published more than news_max_age_hours ago, undated, or future-dated.
+    now = datetime.now(timezone.utc)
+    max_age = timedelta(hours=settings.news_max_age_hours)
+    fresh, too_old = apply_age_filter(items, now=now, max_age=max_age)
+    for item, reason in too_old:
+        logger.info("news.discarded", reason=reason, max_age_hours=settings.news_max_age_hours, **_item_log_fields(item))
+
+    # 2. In-batch dedupe across all sources (same headline or same canonical URL).
+    unique = dedupe_items(fresh)
+    kept_ids = {id(item) for item in unique}
+    for item in fresh:
+        if id(item) not in kept_ids:
+            logger.info("news.discarded", reason="duplicate_in_batch", **_item_log_fields(item))
+
+    # 3. Store. Rows whose dedupe_key already exists in the database are skipped by the insert.
+    inserted_keys: set[str] = set()
     async with sf() as session, session.begin():
-        for start in range(0, len(items), 500):
-            inserted += await repo.insert_news_items(session, items[start : start + 500])
-    logger.info("news.ingested", fetched=len(items), new=inserted)
-    return len(items), inserted
+        for start in range(0, len(unique), 500):
+            inserted_keys |= await repo.insert_news_items(session, unique[start : start + 500])
+    for item in unique:
+        if item.dedupe_key in inserted_keys:
+            logger.info("news.stored", **_item_log_fields(item))
+        else:
+            logger.info("news.already_stored", **_item_log_fields(item))
+
+    summary = IngestSummary(
+        fetched=fetched,
+        kept=len(unique),
+        inserted=len(inserted_keys),
+        discarded=fetched - len(unique),
+    )
+    logger.info(
+        "news.ingested",
+        fetched=summary.fetched,
+        passed_age_filter=len(fresh),
+        kept=summary.kept,
+        new=summary.inserted,
+        discarded=summary.discarded,
+        max_age_hours=settings.news_max_age_hours,
+    )
+    return summary
 
 
 async def _analyse_pending(settings: Settings, sf: async_sessionmaker, since: datetime, limit: int) -> tuple[int, int]:
@@ -153,7 +203,8 @@ async def _premarket(lookback_hours: int | None, skip_llm: bool) -> None:
 
     engine, sf = await _open_db(settings)
     try:
-        fetched, inserted = await _ingest_news(settings, sf)
+        ingest = await _ingest_news(settings, sf)
+        fetched, inserted = ingest.fetched, ingest.inserted
         analysed = material = 0
         if not skip_llm:
             analysed, material = await _analyse_pending(settings, sf, since, limit=500)
@@ -257,7 +308,8 @@ async def _backfill(days: int, analyse: bool, limit: int) -> None:
     now = datetime.now(MARKET_TZ)
     engine, sf = await _open_db(settings)
     try:
-        fetched, inserted = await _ingest_news(settings, sf)
+        ingest = await _ingest_news(settings, sf)
+        fetched, inserted = ingest.fetched, ingest.inserted
         analysed = material = 0
         if analyse:
             analysed, material = await _analyse_pending(settings, sf, now - timedelta(days=days), limit)

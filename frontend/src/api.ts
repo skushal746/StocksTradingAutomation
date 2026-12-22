@@ -1,4 +1,4 @@
-import type { Health, NewsItem, Trade, User, WatchlistItem } from "./types";
+import type { DeleteNewsResult, Health, NewsItem, NewsRefreshResult, Trade, User, WatchlistItem } from "./types";
 
 const TOKEN_KEY = "sta_access_token";
 
@@ -30,7 +30,7 @@ export function storeToken(token: string | null): void {
 }
 
 interface RequestOptions {
-  method?: "GET" | "POST";
+  method?: "GET" | "POST" | "DELETE";
   body?: unknown;
   params?: Record<string, string>;
   token?: string | null;
@@ -94,6 +94,10 @@ export const api = {
       token,
       params: { limit: String(limit), material_only: String(materialOnly) },
     }),
+
+  refreshNews: (token: string) => request<NewsRefreshResult>("/news/refresh", { method: "POST", token }),
+
+  deleteAllNews: (token: string) => request<DeleteNewsResult>("/news", { method: "DELETE", token }),
 
   watchlist: (token: string, tradeDate: string) =>
     request<WatchlistItem[]>("/watchlist", { token, params: { trade_date: tradeDate } }),

@@ -4,14 +4,27 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
+from loguru import logger
 from pydantic import BaseModel, ConfigDict
 
 from auth.routes import CurrentUser, SessionDep
-from config import MARKET_TZ
+from config import MARKET_TZ, get_settings
 from db import repository as repo
+from main import _ingest_news
 
 router = APIRouter(tags=["data"])
+
+
+class RefreshOut(BaseModel):
+    fetched: int
+    kept: int
+    inserted: int
+    discarded: int
+
+
+class DeleteNewsOut(BaseModel):
+    deleted: int
 
 
 class NewsOut(BaseModel):
@@ -73,6 +86,28 @@ async def news(
     material_only: bool = False,
 ) -> list:
     return await repo.list_news(session, limit=limit, material_only=material_only)
+
+
+@router.post("/news/refresh", response_model=RefreshOut)
+async def refresh_news(request: Request, user: CurrentUser) -> RefreshOut:
+    """Fetch all news sources now, using the same pipeline and age filter as the scheduled scrape."""
+    logger.info("news.refresh_requested", user_id=user.id)
+    summary = await _ingest_news(get_settings(), request.app.state.session_factory)
+    return RefreshOut(
+        fetched=summary.fetched,
+        kept=summary.kept,
+        inserted=summary.inserted,
+        discarded=summary.discarded,
+    )
+
+
+@router.delete("/news", response_model=DeleteNewsOut)
+async def delete_all_news(user: CurrentUser, session: SessionDep) -> DeleteNewsOut:
+    """Delete every stored headline. Watchlists and trades are not touched."""
+    deleted = await repo.delete_all_news(session)
+    await session.commit()
+    logger.info("news.deleted_all", user_id=user.id, deleted=deleted)
+    return DeleteNewsOut(deleted=deleted)
 
 
 @router.get("/watchlist", response_model=list[WatchlistOut])

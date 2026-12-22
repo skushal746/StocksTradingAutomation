@@ -12,7 +12,7 @@ import hashlib
 import html
 import re
 from collections.abc import Iterable, Sequence
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -78,6 +78,36 @@ def dedupe_items(items: Iterable[NewsItem]) -> list[NewsItem]:
             seen_urls.add(url_key)
         unique.append(item)
     return unique
+
+
+FUTURE_TOLERANCE = timedelta(minutes=5)  # small clock skew between publisher and this host is allowed
+
+
+def apply_age_filter(
+    items: Iterable[NewsItem],
+    *,
+    now: datetime,
+    max_age: timedelta,
+) -> tuple[list[NewsItem], list[tuple[NewsItem, str]]]:
+    """Split items into (kept, discarded) by publish date.
+
+    Keeps only items published within ``max_age`` of ``now``. Undated items are discarded because
+    their age cannot be verified, and items dated in the future are discarded as bad data.
+    Every discard carries a reason so it can be logged.
+    """
+    cutoff = now - max_age
+    kept: list[NewsItem] = []
+    discarded: list[tuple[NewsItem, str]] = []
+    for item in items:
+        if item.published_at is None:
+            discarded.append((item, "undated"))
+        elif item.published_at > now + FUTURE_TOLERANCE:
+            discarded.append((item, "future_dated"))
+        elif item.published_at < cutoff:
+            discarded.append((item, "older_than_max_age"))
+        else:
+            kept.append(item)
+    return kept, discarded
 
 
 def _published_at(entry: Any) -> datetime | None:
@@ -188,8 +218,10 @@ class NewsScraper:
         items = []
         for entry in parsed.get("entries", []):
             item = entry_to_item(source, entry, fetched_at)
-            if item is not None:
-                items.append(item)
+            if item is None:
+                logger.info("news.discarded", reason="no_title", source=source, feed=url)
+                continue
+            items.append(item)
         return items
 
     async def _get(self, url: str) -> bytes:

@@ -44,6 +44,17 @@ export interface Trade {
   status: string;
 }
 
+export interface NewsRefreshResult {
+  fetched: number;
+  kept: number;
+  inserted: number;
+  discarded: number;
+}
+
+export interface DeleteNewsResult {
+  deleted: number;
+}
+
 export interface Health {
   status: string;
   scheduler_running: boolean;

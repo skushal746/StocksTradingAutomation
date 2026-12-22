@@ -22,12 +22,20 @@ DEFAULT_NEWS_FEEDS = (
     "https://www.moneycontrol.com/rss/MCtopnews.xml",
     "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms",
     "https://www.livemint.com/rss/markets",
+    "https://economictimes.indiatimes.com/markets/stocks/rssfeeds/2146842.cms",
+    "https://www.thehindubusinessline.com/markets/stock-markets/feeder/default.rss",
+    "https://www.thehindubusinessline.com/markets/feeder/default.rss",
+    "https://www.business-standard.com/rss/home_page_top_stories.rss",
+    "https://news.google.com/rss/search?q=NSE+OR+BSE+stocks+India&hl=en-IN&gl=IN&ceid=IN:en",
+    "http://feeds.feedburner.com/nseindia/ann",
+    "https://nsearchives.nseindia.com/content/RSS/Insider_Trading.xml",
+    "https://www.bseindia.com/data/xml/notices.xml",
 )
 DEFAULT_LLM_MODELS = {
     "openai": "gpt-4o-mini",
     "anthropic": "claude-haiku-5-5",
-    "groq": "llama-3.3-70b-versatile",
-    "google": "gemini-2.5-flash",
+    "groq": "openai/gpt-oss-20b",
+    "google": "gemini-3.5-flash-lite",
 }
 
 
@@ -117,6 +125,8 @@ class Settings(BaseSettings):
     news_feed_urls: str = ",".join(DEFAULT_NEWS_FEEDS)
     news_request_timeout_seconds: float = Field(default=10.0, gt=0)
     news_lookback_hours: int = Field(default=18, ge=1, le=96)
+    # Articles published earlier than this many hours ago are discarded at ingestion (48h = two days).
+    news_max_age_hours: int = Field(default=48, ge=1, le=168)
     # Server mode: news is scraped every hour from start hour to end hour (inclusive), IST.
     scheduler_enabled: bool = True
     news_scrape_start_hour: int = Field(default=4, ge=0, le=23)

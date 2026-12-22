@@ -39,8 +39,8 @@ async def scrape_news_job() -> None:
     settings = get_settings()
     engine, sf = await _open_db(settings)
     try:
-        fetched, inserted = await _ingest_news(settings, sf)
-        logger.info("scheduler.news_scrape_done", fetched=fetched, new=inserted)
+        summary = await _ingest_news(settings, sf)
+        logger.info("scheduler.news_scrape_done", fetched=summary.fetched, kept=summary.kept, new=summary.inserted)
     except Exception:
         # Log and keep the scheduler alive; the next hour's run will try again.
         logger.exception("scheduler.news_scrape_failed")

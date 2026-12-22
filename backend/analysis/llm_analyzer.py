@@ -112,6 +112,13 @@ def _make_client(settings: Settings, provider: LLMProvider, model: str) -> LLMCl
     return OpenAIClient(key, model, timeout)
 
 
+def error_detail(exc: BaseException) -> str:
+    """Status code and the provider's response body, so logs show why a call failed."""
+    status = getattr(exc, "status_code", None)
+    body = getattr(exc, "body", None) or getattr(exc, "message", None) or str(exc)
+    return f"{type(exc).__name__} status={status} body={str(body)[:300]}"
+
+
 class FallbackClient:
     """Try the primary provider; if the call fails, retry the same request on the fallback provider.
 
@@ -130,7 +137,7 @@ class FallbackClient:
             return await self._primary.complete(system, user)
         except Exception as exc:
             logger.warning(
-                "llm.fallback", primary=self._primary_name, fallback=self._fallback_name, error=repr(exc)[:200]
+                "llm.fallback", primary=self._primary_name, fallback=self._fallback_name, error=error_detail(exc)
             )
         return await self._fallback.complete(system, user)
 
@@ -220,7 +227,7 @@ class LLMAnalyzer:
             except LLMParseError as exc:
                 logger.warning("llm.unparseable", title=item.title[:120], error=str(exc))
             except Exception as exc:
-                logger.error("llm.failed", title=item.title[:120], error=repr(exc))
+                logger.error("llm.failed", title=item.title[:120], error=error_detail(exc))
             return item, None
 
         return list(await asyncio.gather(*(_one(item) for item in items)))
